@@ -176,7 +176,7 @@ async def test_classify_unclassified_empty():
     client = MagicMock()
     client.list_unclassified.return_value = []
     result = await classify_unclassified(client)
-    assert result == {"classified": 0, "failed": 0, "by_area": {}, "total": 0}
+    assert result == {"classified": 0, "failed": 0, "by_area": {}, "total": 0, "details": []}
 
 
 @pytest.mark.asyncio

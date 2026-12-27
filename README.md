@@ -60,7 +60,7 @@ cp .env.example .env                       # fill in tokens and the vault path
 .venv/bin/python -m pytest -q
 ```
 
-88 unit tests cover recurrence parsing, JSON extraction from model output, taxonomy clamping and batching, sync state migration, the Anytype client (with `httpx.MockTransport`) and the Telegram command parsers. They run on every push in GitHub Actions.
+104 unit tests cover recurrence parsing, JSON extraction from model output, taxonomy clamping and batching, sync state migration, the Anytype client (with `httpx.MockTransport`) and the Telegram command parsers. They run on every push in GitHub Actions.
 
 ## Project layout
 
