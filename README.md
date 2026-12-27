@@ -1,195 +1,79 @@
 # AgenteAgenda
 
-Bot pessoal de produtividade em Português que integra **Telegram + Google Calendar + Anytype**, com classificação e busca inteligentes feitas pelo **Claude Code** em modo headless (usa a assinatura Max do usuário — sem necessidade de API key paga).
+[![tests](https://github.com/lucasmsorrentino/AgenteAgenda/actions/workflows/tests.yml/badge.svg)](https://github.com/lucasmsorrentino/AgenteAgenda/actions/workflows/tests.yml)
+&nbsp;·&nbsp; [Leia em português](README.pt-BR.md)
 
-> Roda como um único processo Python local (long-polling + APScheduler). Sem servidor web, sem deploy.
+A personal agent that runs my agenda from Telegram. I write in plain Portuguese ("book the dentist Wednesday at 2pm", "every Mon, Wed and Fri"), and it turns that into Google Calendar events, tasks and notes in my knowledge base, classifies them, reminds me, and answers questions about what is on my plate.
 
----
+It runs as a single local Python process, with no web server and no cloud deployment.
 
-## Recursos
+```mermaid
+flowchart LR
+  U([Me on Telegram]) -->|/ia free text, /novo, /buscar| B[Telegram bot<br/>allowlist]
+  B --> S[Services<br/>parser · classifier · search<br/>recurrence · reminders]
+  S -->|claude -p, JSON out| L[[LLM via Claude Code<br/>headless]]
+  L -->|clamped to a closed taxonomy| S
+  S <--> C[(Google Calendar<br/>source of truth)]
+  S <--> K[(Knowledge store<br/>Obsidian vault or Anytype)]
+  C -. diff sync every 6 h .-> K
+  T[APScheduler] -->|reminders every 10 min,<br/>morning summary, evening recap| B
+```
 
-- **Agenda bidirecional** — Google Calendar é a fonte da verdade; eventos são espelhados para o Anytype como objetos estruturados do tipo `Compromisso` com `start`, `end`, `location`, `recurring`.
-- **Recorrência em linguagem natural** — `repete seg, qua, sex`, `dias uteis`, `mensal dia 15`, `semanal ate 30/06`, `3 semanas`, `diario 10 vezes` (parser em [`services/recurrence.py`](services/recurrence.py)).
-- **Edição com escopo** — para eventos recorrentes, o bot pergunta via botões inline se a mudança aplica-se a esta instância ou a toda a série.
-- **Classificação automática (`/ia`)** — mensagens em linguagem natural viram tarefa/compromisso/nota + tags/área/prioridade numa única chamada ao Claude.
-- **Classificação em lote (`/classificar`)** — processa todos os itens com `classified_at` vazio de uma vez.
-- **Busca semântica (`/buscar`)** — pergunta livre sobre suas tarefas/notas/eventos, resposta em pt-BR com IDs dos itens citados.
-- **Allowlist** — somente o dono e IDs aprovados podem usar o bot.
+## What is interesting here
 
----
+- **One LLM call per message, with guardrails.** `/ia` turns free text into a structured action (create, edit, cancel, note) and its labels in a single call. The model's JSON is parsed defensively (prose, code fences, stray braces) and every label is clamped to a closed taxonomy in [`config/labels.py`](config/labels.py), so an invented area or priority falls back to a safe default instead of polluting the data.
+- **The calendar is the source of truth.** [`services/calendar_sync.py`](services/calendar_sync.py) mirrors events into the knowledge store by diffing Google's `updated` timestamps: new events are created, changed ones patched, missing ones deleted. Edits made from the bot trigger an incremental sync of only the touched events, which avoids false deletes.
+- **Pluggable knowledge store.** Obsidian (plain markdown with YAML front matter) is the default; Anytype's local API is kept as an alternative behind the same interface ([`integrations/knowledge.py`](integrations/knowledge.py)).
+- **Natural-language recurrence.** Portuguese phrases such as `dias úteis`, `mensal dia 15` or `semanal até 30/06` become RFC 5545 RRULEs ([`services/recurrence.py`](services/recurrence.py)). Editing a recurring event asks whether the change applies to one instance or the whole series.
+- **No API key.** LLM calls go through the Claude Code CLI in headless mode (`claude -p --output-format json`), using an existing subscription.
+- **Built to stay up.** A file lock prevents two pollers on the same bot token, crashes restart with exponential backoff, and it runs as a `systemd --user` service.
 
-## Requisitos
+## Commands
 
-- Python 3.11+
-- Windows / macOS / Linux
-- [Claude Code CLI](https://docs.claude.com/claude-code) instalado e autenticado na assinatura Max (comando `claude` no `PATH`)
-- [Anytype desktop](https://anytype.io/) com a **Local API** ativada (Configurações → Local API)
-- Projeto no Google Cloud Console com **Google Calendar API** habilitada (OAuth desktop)
-- Bot do Telegram criado com [@BotFather](https://t.me/BotFather)
+| Command | What it does |
+| --- | --- |
+| `/ia <free text>` | Parses a request in plain language and creates, edits or cancels events, tasks and notes, already classified. |
+| `/buscar <question>` | Answers questions about tasks, notes and the calendar (last 7 days, next 60), citing the items it used. |
+| `/classificar` | Classifies every unclassified item in one batched call. |
+| `/novo`, `/editar`, `/cancelar`, `/agenda` | Structured event commands, with scope prompts for recurring events. |
+| `/add`, `/done`, `/prazos`, `/today` | Tasks and deadlines grouped by urgency. |
+| `/note`, `/recap`, `/sync`, `/allowlist` | Quick notes, evening recap, manual sync and access control. |
 
----
+User-facing messages are in Portuguese; code, comments and logs are in English.
 
-## Setup
+## Run it
+
+Requires Python 3.11+, the [Claude Code CLI](https://docs.claude.com/claude-code) signed in, a Google Cloud OAuth desktop client with the Calendar API enabled, and a Telegram bot token.
 
 ```bash
 git clone https://github.com/lucasmsorrentino/AgenteAgenda.git
 cd AgenteAgenda
-pip install -r requirements.txt
-
-cp .env.example .env   # edite com seus tokens
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env                       # fill in tokens and the vault path
+.venv/bin/python scripts/setup_google.py   # one-time OAuth flow
+.venv/bin/python scripts/run_bot.py
 ```
 
-Todos os scripts assumem que o diretório corrente é a raiz do projeto.
-
-### 1. Google Calendar
-
-1. No [Google Cloud Console](https://console.cloud.google.com/), crie credenciais OAuth 2.0 do tipo **Desktop** e baixe o JSON para `data/credentials.json`.
-2. Rode:
-
-   ```bash
-   python scripts/setup_google.py
-   ```
-
-   Abrirá o fluxo OAuth no navegador; o token fica em `data/token.json`.
-
-### 2. Anytype
-
-1. Abra o Anytype desktop, vá em **Configurações → Local API** e ative.
-2. Rode:
-
-   ```bash
-   python scripts/setup_anytype.py
-   ```
-
-   Um código de 4 dígitos aparecerá no Anytype; digite-o no terminal. O script cria as propriedades e tipos customizados (`Compromisso`, `classified_at`, `area`, `prioridade`, etc.) e salva o mapeamento em `data/anytype_schema.json`. Copie `ANYTYPE_API_KEY` e `ANYTYPE_SPACE_ID` impressos ao final para o `.env`.
-
-### 3. Telegram
-
-1. Converse com [@BotFather](https://t.me/BotFather), crie um bot, cole o token em `TELEGRAM_BOT_TOKEN`.
-2. Inicie o bot, envie `/start` — o chat_id aparece no log. Coloque-o em `TELEGRAM_CHAT_ID`.
-
----
-
-## Uso
+## Tests
 
 ```bash
-python scripts/run_bot.py
+.venv/bin/python -m pytest -q
 ```
 
-O bot registra os comandos no menu do Telegram automaticamente.
+104 unit tests cover recurrence parsing, JSON extraction from model output, taxonomy clamping and batching, sync state migration, the Anytype client (with `httpx.MockTransport`) and the Telegram command parsers. They run on every push in GitHub Actions.
 
-### Comandos principais
-
-| Comando | Descrição |
-| --- | --- |
-| `/add Texto @prazo` | Cria tarefa `[TODO]` no Calendar + Tarefa no Anytype. |
-| `/novo Texto @quando [ate HH:MM] [em local] [repete regra]` | Cria compromisso real (não-`[TODO]`), com ou sem recorrência. |
-| `/agenda [dias]` | Lista compromissos com prefixo de 6 caracteres do ID; 🔁 marca recorrentes. |
-| `/editar <id> campo=valor` | Campos: `titulo`, `inicio` (DD/MM HH:MM), `fim` (HH:MM), `local`. Para recorrentes, pergunta o escopo. |
-| `/cancelar <id>` | Mesma pergunta de escopo para recorrentes. |
-| `/today` | Eventos e tarefas de hoje. |
-| `/prazos` | Agrupa tarefas por urgência (atrasadas → hoje → amanhã → semana → depois). |
-| `/done N` | Marca tarefa N (de `/todos`) como concluída. |
-| `/note Texto` | Salva nota rápida no Anytype; hashtags viram tags. |
-| `/recap` | Gera o resumo noturno manualmente. |
-| `/sync` | Força sincronização Calendar → Anytype. |
-| `/allowlist` | Gerencia IDs autorizados (só o dono). |
-
-### Comandos com IA (usam `claude -p` via subprocess)
-
-| Comando | Descrição |
-| --- | --- |
-| `/ia <texto livre>` | Parser one-shot. Ex.: `/ia marca dentista quarta 14h`, `/ia anota ideia sobre tcc`, `/ia cancela reuniao de amanha`. Retorna ação + classificação numa única chamada. |
-| `/classificar` | Classifica em lote todos os itens do Anytype com `classified_at` vazio. Taxonomia fixa em [`config/labels.py`](config/labels.py). |
-| `/buscar <pergunta>` | Busca natural sobre tarefas/notas/eventos recentes. Retorna resposta em pt-BR + IDs citados. |
-
----
-
-## Arquitetura
+## Project layout
 
 ```
-┌────────────────┐    ┌───────────────────┐    ┌────────────────┐
-│  Telegram Bot  │────│  services/*       │────│ integrations/* │
-│ (long-polling) │    │  (business logic) │    │ (API clients)  │
-└────────────────┘    └───────────────────┘    └────────────────┘
-       │                      │                        │
-       │                      │                        ├─→ Google Calendar
-       │                      ├─→ ai_subprocess───────→│   Anytype (local REST)
-       │                      │   (claude -p)
-       │                      └─→ APScheduler (reminders, sync)
-       │
-       └─→ .env, data/ (tokens, sync_state, schema)
+config/        settings from environment, closed taxonomy
+integrations/  Telegram, Google Calendar, Obsidian and Anytype clients, store factory
+services/      parser, classifier, search, sync, recurrence, reminders, summaries
+scripts/       entry points (bot, standalone jobs, one-time setup)
+tests/         pytest suite
 ```
 
-### Diretórios
+Secrets are read from environment variables only; `.env`, OAuth tokens and logs are git-ignored.
 
-- `config/` — `settings.py` (env vars), `labels.py` (taxonomia fixa de áreas/prioridades/tags).
-- `integrations/` — `google_calendar.py`, `anytype_client.py`, `telegram_bot.py`.
-- `services/` — `calendar_sync.py`, `recurrence.py`, `reminders.py`, `morning_summary.py`, `evening_recap.py`, `task_manager.py`, `ai_subprocess.py`, `ai_parser.py`, `ai_classifier.py`, `ai_search.py`.
-- `scripts/` — entry points: `run_bot.py`, `run_morning.py`, `run_evening.py`, `run_classify.py`, `setup_*.py`.
-- `data/` — artefatos de runtime (gitignorados exceto `anytype_schema.json`).
-- `tests/` — bateria com ~100 testes unitários (pytest).
+## License
 
-### Fluxo de sincronização
-
-`Calendar` é a fonte da verdade. `services/calendar_sync.py` mantém `data/sync_state.json` mapeando cada `google_event_id` → `{anytype_id, updated, start_iso, type}`. A cada sync:
-
-- **Novo evento** (id não visto antes) → cria objeto no Anytype.
-- **Alterado** (`updated` timestamp do Google mudou) → aplica patch.
-- **Faltando dentro da janela** → deleta o objeto.
-
-Sincronizações incrementais após `/novo`, `/editar`, `/cancelar` e `/ia` passam `only_event_ids={...}` para evitar falso-positivo de delete. O sync geral roda a cada 6 h.
-
-### Classificação
-
-- Propriedade `classified_at` (date) no Anytype marca itens já processados. É a única fonte da verdade para a fila.
-- `/ia` seta `classified_at` + tags/área/prioridade no momento da criação (1 subprocess).
-- `/classificar` pega todos os itens com `classified_at` vazio, faz uma única chamada com até ~80 itens por batch, aplica tudo de volta.
-- `clamp_to_taxonomy()` sanitiza o retorno do LLM contra `config/labels.py` — valores inventados viram defaults seguros (`area="pessoal"`, `prioridade="baixa"`).
-
----
-
-## Testes
-
-```bash
-pip install pytest pytest-asyncio
-python -m pytest
-```
-
-A suite cobre:
-
-- `services/recurrence.py` — 27 casos de parsing pt-BR → RRULE
-- `services/ai_subprocess.py` — extração de JSON com prosa, fences, strings com chaves
-- `services/ai_classifier.py` — clamp de taxonomia, batching, falhas do LLM, mismatch de ids
-- `services/ai_parser.py` e `services/ai_search.py` — normalização da resposta, erros
-- `services/calendar_sync.py` — migração do formato legado, roundtrip, descrição formatada
-- `integrations/anytype_client.py` — CRUD via `httpx.MockTransport`, classificação condicional
-- `integrations/telegram_bot.py` — parsers `_parse_deadline`, `_parse_novo`, `_parse_editar_fields`
-- `config/labels.py` — invariantes da taxonomia
-
----
-
-## Segurança
-
-Todos os segredos são lidos de variáveis de ambiente via [`config/settings.py`](config/settings.py) — **nunca hardcoded**. Artefatos sensíveis (`.env`, `data/credentials.json`, `data/token.json`, `data/anytype_key.txt`, logs) estão em `.gitignore`. O bot aplica uma allowlist baseada em `TELEGRAM_CHAT_ID` + `TELEGRAM_ALLOWED_IDS` e recusa comandos de chats não autorizados.
-
-Antes de contribuir, confirme que nenhum token vazou:
-
-```bash
-git log -p | grep -Ei "token|api.key|secret" | head
-```
-
----
-
-## Licença
-
-[MIT](LICENSE).
-
----
-
-## Agradecimentos
-
-- [python-telegram-bot](https://github.com/python-telegram-bot/python-telegram-bot)
-- [APScheduler](https://apscheduler.readthedocs.io/)
-- [Anytype](https://anytype.io/) (local API)
-- [Claude Code](https://docs.claude.com/claude-code)
+[MIT](LICENSE)
